@@ -1,0 +1,522 @@
+const express = require('express');
+const sqlite3 = require('sqlite3').verbose();
+const cors = require('cors');
+const path = require('path');
+
+const app = express();
+const PORT = 3001;
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+app.use(express.static('public'));
+
+// Initialize SQLite Database
+const db = new sqlite3.Database('./pos_database.db', (err) => {
+    if (err) {
+        console.error('Error opening database:', err.message);
+    } else {
+        console.log('Connected to SQLite database.');
+        initializeTables();
+    }
+});
+
+// Initialize database tables
+function initializeTables() {
+    // Products table
+    db.run(`CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        size TEXT NOT NULL,
+        color TEXT DEFAULT 'Mixed',
+        price REAL NOT NULL,
+        stock INTEGER NOT NULL,
+        barcode TEXT UNIQUE NOT NULL,
+        category TEXT NOT NULL,
+        brand TEXT DEFAULT 'Generic',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating products table:', err);
+        } else {
+            // Insert initial data if table is empty
+            insertInitialProducts();
+        }
+    });
+
+    // Sales table
+    db.run(`CREATE TABLE IF NOT EXISTS sales (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        total REAL NOT NULL,
+        sale_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+        customer_name TEXT
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating sales table:', err);
+        }
+    });
+
+    // Sale items table
+    db.run(`CREATE TABLE IF NOT EXISTS sale_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sale_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit_price REAL NOT NULL,
+        total_price REAL NOT NULL,
+        FOREIGN KEY (sale_id) REFERENCES sales (id),
+        FOREIGN KEY (product_id) REFERENCES products (id)
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating sale_items table:', err);
+        }
+    });
+}
+
+// Insert initial products if table is empty
+function insertInitialProducts() {
+    db.get("SELECT COUNT(*) as count FROM products", (err, row) => {
+        if (err) {
+            console.error('Error checking products count:', err);
+            return;
+        }
+        
+        if (row.count === 0) {
+            const initialProducts = [
+                // [name, size, color, price, stock, barcode, category, brand]
+                ["Cotton T-Shirt", "M", "Blue", 499, 25, "8901234567890", "T-Shirts", "ComfortWear"],
+                ["Cotton T-Shirt", "L", "Blue", 499, 15, "8901234567891", "T-Shirts", "ComfortWear"],
+                ["Cotton T-Shirt", "XL", "Blue", 549, 10, "8901234567892", "T-Shirts", "ComfortWear"],
+                ["Denim Jeans", "32", "Dark Blue", 1299, 15, "8901234567893", "Jeans", "DenimCo"],
+                ["Denim Jeans", "34", "Dark Blue", 1299, 10, "8901234567894", "Jeans", "DenimCo"],
+                ["Denim Jeans", "36", "Dark Blue", 1299, 5, "8901234567895", "Jeans", "DenimCo"],
+                ["Formal Shirt", "M", "White", 899, 12, "8901234567896", "Shirts", "FormalFit"],
+                ["Formal Shirt", "L", "White", 899, 8, "8901234567897", "Shirts", "FormalFit"],
+                ["Cotton Kurta", "M", "Cream", 699, 20, "8901234567898", "Ethnic", "Traditional"],
+                ["Cotton Kurta", "L", "Cream", 699, 15, "8901234567899", "Ethnic", "Traditional"],
+                ["Polo T-Shirt", "M", "Navy", 649, 18, "8901234567900", "T-Shirts", "SportWear"],
+                ["Polo T-Shirt", "L", "Navy", 649, 12, "8901234567901", "T-Shirts", "SportWear"],
+                ["Women's Kurti", "S", "Pink", 549, 22, "8901234567902", "Ethnic", "ElegantWear"],
+                ["Women's Kurti", "M", "Pink", 549, 18, "8901234567903", "Ethnic", "ElegantWear"],
+                ["Women's Kurti", "L", "Pink", 549, 12, "8901234567904", "Ethnic", "ElegantWear"],
+                ["Cargo Pants", "32", "Khaki", 999, 10, "8901234567905", "Pants", "OutdoorWear"],
+                ["Cargo Pants", "34", "Khaki", 999, 8, "8901234567906", "Pants", "OutdoorWear"],
+                ["Casual Hoodie", "M", "Gray", 1199, 8, "8901234567907", "Hoodies", "ComfortWear"],
+                ["Casual Hoodie", "L", "Gray", 1199, 5, "8901234567908", "Hoodies", "ComfortWear"],
+                ["Women's Leggings", "S", "Black", 349, 30, "8901234567909", "Bottoms", "ActiveWear"],
+                ["Women's Leggings", "M", "Black", 349, 25, "8901234567910", "Bottoms", "ActiveWear"],
+                ["Women's Leggings", "L", "Black", 349, 20, "8901234567911", "Bottoms", "ActiveWear"],
+                ["Designer Blazer", "M", "Navy", 2499, 5, "8901234567912", "Formal", "LuxuryWear"],
+                ["Designer Blazer", "L", "Navy", 2499, 3, "8901234567913", "Formal", "LuxuryWear"]
+            ];
+
+            const stmt = db.prepare("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            
+            initialProducts.forEach(product => {
+                stmt.run(product, (err) => {
+                    if (err) {
+                        console.error('Error inserting product:', err);
+                    }
+                });
+            });
+            
+            stmt.finalize();
+            console.log('Initial products inserted successfully.');
+        }
+    });
+}
+
+// API Routes
+
+// Get all products
+app.get('/api/products', (req, res) => {
+    db.all("SELECT * FROM products ORDER BY name", (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        res.json(rows);
+    });
+});
+
+// Get product by barcode
+app.get('/api/products/barcode/:barcode', (req, res) => {
+    const barcode = req.params.barcode;
+    db.get("SELECT * FROM products WHERE barcode = ?", [barcode], (err, row) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        if (row) {
+            res.json(row);
+        } else {
+            res.status(404).json({ error: 'Product not found' });
+        }
+    });
+});
+
+// Add new product
+app.post('/api/products', (req, res) => {
+    const { name, size, color, price, stock, barcode, category, brand } = req.body;
+    
+    // Validate required fields
+    if (!name || !size || !price || !stock || !barcode || !category) {
+        res.status(400).json({ error: 'Missing required fields' });
+        return;
+    }
+    
+    db.run("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], function(err) {
+        if (err) {
+            if (err.message.includes('UNIQUE constraint failed')) {
+                res.status(400).json({ error: 'Barcode already exists' });
+            } else {
+                res.status(500).json({ error: err.message });
+            }
+            return;
+        }
+        res.json({ 
+            message: 'Product added successfully', 
+            id: this.lastID 
+        });
+    });
+});
+
+// Update existing product stock (restock)
+app.put('/api/products/:id/restock', (req, res) => {
+    const { id } = req.params;
+    const { additionalStock } = req.body;
+    
+    if (!additionalStock || additionalStock <= 0) {
+        res.status(400).json({ error: 'Additional stock must be positive' });
+        return;
+    }
+    
+    db.run("UPDATE products SET stock = stock + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", 
+        [additionalStock, id], function(err) {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        if (this.changes === 0) {
+            res.status(404).json({ error: 'Product not found' });
+            return;
+        }
+        res.json({ message: 'Stock updated successfully', changes: this.changes });
+    });
+});
+
+// Update product details
+app.put('/api/products/:id', (req, res) => {
+    const { id } = req.params;
+    const { name, size, color, price, stock, category, brand } = req.body;
+    
+    db.run(`UPDATE products SET 
+            name = COALESCE(?, name),
+            size = COALESCE(?, size),
+            color = COALESCE(?, color),
+            price = COALESCE(?, price),
+            stock = COALESCE(?, stock),
+            category = COALESCE(?, category),
+            brand = COALESCE(?, brand),
+            updated_at = CURRENT_TIMESTAMP 
+            WHERE id = ?`, 
+        [name, size, color, price, stock, category, brand, id], function(err) {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        if (this.changes === 0) {
+            res.status(404).json({ error: 'Product not found' });
+            return;
+        }
+        res.json({ message: 'Product updated successfully', changes: this.changes });
+    });
+});
+
+// Bulk stock import from CSV-like data
+app.post('/api/products/bulk-import', (req, res) => {
+    const { products } = req.body;
+    
+    if (!products || !Array.isArray(products)) {
+        res.status(400).json({ error: 'Products array is required' });
+        return;
+    }
+    
+    db.serialize(() => {
+        db.run("BEGIN TRANSACTION");
+        
+        let completed = 0;
+        let errors = [];
+        let hasError = false;
+        
+        const stmt = db.prepare("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        
+        products.forEach((product, index) => {
+            const { name, size, color, price, stock, barcode, category, brand } = product;
+            
+            // Validate required fields
+            if (!name || !size || !price || stock === undefined || !barcode || !category) {
+                errors.push(`Row ${index + 1}: Missing required fields`);
+                completed++;
+                if (completed === products.length) {
+                    db.run("ROLLBACK");
+                    res.status(400).json({ error: 'Validation errors', details: errors });
+                }
+                return;
+            }
+            
+            stmt.run([name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], (err) => {
+                if (err) {
+                    if (!hasError) {
+                        hasError = true;
+                        if (err.message.includes('UNIQUE constraint failed')) {
+                            errors.push(`Row ${index + 1}: Barcode ${barcode} already exists`);
+                        } else {
+                            errors.push(`Row ${index + 1}: ${err.message}`);
+                        }
+                    }
+                }
+                
+                completed++;
+                if (completed === products.length) {
+                    if (hasError || errors.length > 0) {
+                        db.run("ROLLBACK");
+                        res.status(400).json({ 
+                            error: 'Import failed', 
+                            details: errors,
+                            message: 'Transaction rolled back due to errors'
+                        });
+                    } else {
+                        db.run("COMMIT");
+                        res.json({ 
+                            message: `Successfully imported ${products.length} products`,
+                            imported: products.length 
+                        });
+                    }
+                }
+            });
+        });
+        
+        stmt.finalize();
+    });
+});
+
+// Delete product
+app.delete('/api/products/:id', (req, res) => {
+    const { id } = req.params;
+    
+    db.run("DELETE FROM products WHERE id = ?", [id], function(err) {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        if (this.changes === 0) {
+            res.status(404).json({ error: 'Product not found' });
+            return;
+        }
+        res.json({ message: 'Product deleted successfully', changes: this.changes });
+    });
+});
+
+// Get categories for dropdown
+app.get('/api/categories', (req, res) => {
+    db.all("SELECT DISTINCT category FROM products ORDER BY category", (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        res.json(rows.map(row => row.category));
+    });
+});
+
+// Get brands for dropdown
+app.get('/api/brands', (req, res) => {
+    db.all("SELECT DISTINCT brand FROM products WHERE brand IS NOT NULL ORDER BY brand", (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        res.json(rows.map(row => row.brand));
+    });
+});
+
+// Create a new sale
+app.post('/api/sales', (req, res) => {
+    const { items, total, customerName } = req.body;
+    
+    // Start transaction
+    db.serialize(() => {
+        db.run("BEGIN TRANSACTION");
+        
+        // Insert sale record
+        db.run("INSERT INTO sales (total, customer_name) VALUES (?, ?)", 
+            [total, customerName || null], function(err) {
+            if (err) {
+                db.run("ROLLBACK");
+                res.status(500).json({ error: err.message });
+                return;
+            }
+            
+            const saleId = this.lastID;
+            
+            // Insert sale items and update stock
+            let completed = 0;
+            let hasError = false;
+            
+            items.forEach(item => {
+                // Insert sale item
+                db.run("INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?)",
+                    [saleId, item.id, item.quantity, item.price, item.price * item.quantity], (err) => {
+                    if (err && !hasError) {
+                        hasError = true;
+                        db.run("ROLLBACK");
+                        res.status(500).json({ error: err.message });
+                        return;
+                    }
+                    
+                    // Update product stock
+                    db.run("UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        [item.quantity, item.id], (err) => {
+                        if (err && !hasError) {
+                            hasError = true;
+                            db.run("ROLLBACK");
+                            res.status(500).json({ error: err.message });
+                            return;
+                        }
+                        
+                        completed++;
+                        if (completed === items.length && !hasError) {
+                            db.run("COMMIT");
+                            res.json({ 
+                                message: 'Sale completed successfully', 
+                                saleId: saleId 
+                            });
+                        }
+                    });
+                });
+            });
+        });
+    });
+});
+
+// Get sales history
+app.get('/api/sales', (req, res) => {
+    const query = `
+        SELECT 
+            s.id,
+            s.total,
+            s.sale_date,
+            s.customer_name,
+            si.product_id,
+            si.quantity,
+            si.unit_price,
+            si.total_price,
+            p.name as product_name
+        FROM sales s
+        LEFT JOIN sale_items si ON s.id = si.sale_id
+        LEFT JOIN products p ON si.product_id = p.id
+        ORDER BY s.sale_date DESC
+    `;
+    
+    db.all(query, (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        
+        // Group results by sale
+        const salesMap = new Map();
+        rows.forEach(row => {
+            if (!salesMap.has(row.id)) {
+                salesMap.set(row.id, {
+                    id: row.id,
+                    total: row.total,
+                    date: row.sale_date,
+                    customerName: row.customer_name,
+                    items: []
+                });
+            }
+            
+            if (row.product_id) {
+                salesMap.get(row.id).items.push({
+                    id: row.product_id,
+                    name: row.product_name,
+                    quantity: row.quantity,
+                    price: row.unit_price,
+                    totalPrice: row.total_price
+                });
+            }
+        });
+        
+        res.json(Array.from(salesMap.values()));
+    });
+});
+
+// Get sales analytics
+app.get('/api/analytics', (req, res) => {
+    const queries = {
+        totalSales: "SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue FROM sales",
+        topProducts: `
+            SELECT 
+                p.name,
+                p.category,
+                SUM(si.quantity) as total_sold,
+                SUM(si.total_price) as revenue
+            FROM sale_items si
+            JOIN products p ON si.product_id = p.id
+            GROUP BY p.id, p.name, p.category
+            ORDER BY total_sold DESC
+            LIMIT 5
+        `,
+        lowStock: "SELECT * FROM products WHERE stock < 15 ORDER BY stock ASC"
+    };
+    
+    const analytics = {};
+    let completed = 0;
+    const totalQueries = Object.keys(queries).length;
+    
+    Object.entries(queries).forEach(([key, query]) => {
+        db.all(query, (err, rows) => {
+            if (err) {
+                analytics[key] = { error: err.message };
+            } else {
+                analytics[key] = rows;
+            }
+            
+            completed++;
+            if (completed === totalQueries) {
+                res.json(analytics);
+            }
+        });
+    });
+});
+
+// Health check
+app.get('/api/health', (req, res) => {
+    res.json({ 
+        status: 'OK', 
+        timestamp: new Date().toISOString(),
+        database: 'Connected'
+    });
+});
+
+// Start server
+app.listen(PORT, () => {
+    console.log(`POS Backend Server running on http://localhost:${PORT}`);
+    console.log(`API endpoints available at http://localhost:${PORT}/api`);
+});
+
+// Graceful shutdown
+process.on('SIGINT', () => {
+    console.log('\nShutting down server...');
+    db.close((err) => {
+        if (err) {
+            console.error('Error closing database:', err.message);
+        } else {
+            console.log('Database connection closed.');
+        }
+        process.exit(0);
+    });
+});
