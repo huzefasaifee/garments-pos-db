@@ -12,7 +12,7 @@ app.use(express.json());
 app.use(express.static('public'));
 
 // Initialize SQLite Database
-const db = new sqlite3.Database('./pos_database.db', (err) => {
+const db = new sqlite3.Database('db/pos_database.db', (err) => {
     if (err) {
         console.error('Error opening database:', err.message);
     } else {
@@ -85,30 +85,30 @@ function insertInitialProducts() {
         if (row.count === 0) {
             const initialProducts = [
                 // [name, size, color, price, stock, barcode, category, brand]
-                ["Cotton T-Shirt", "M", "Blue", 499, 25, "8901234567890", "T-Shirts", "ComfortWear"],
-                ["Cotton T-Shirt", "L", "Blue", 499, 15, "8901234567891", "T-Shirts", "ComfortWear"],
-                ["Cotton T-Shirt", "XL", "Blue", 549, 10, "8901234567892", "T-Shirts", "ComfortWear"],
-                ["Denim Jeans", "32", "Dark Blue", 1299, 15, "8901234567893", "Jeans", "DenimCo"],
-                ["Denim Jeans", "34", "Dark Blue", 1299, 10, "8901234567894", "Jeans", "DenimCo"],
-                ["Denim Jeans", "36", "Dark Blue", 1299, 5, "8901234567895", "Jeans", "DenimCo"],
-                ["Formal Shirt", "M", "White", 899, 12, "8901234567896", "Shirts", "FormalFit"],
-                ["Formal Shirt", "L", "White", 899, 8, "8901234567897", "Shirts", "FormalFit"],
-                ["Cotton Kurta", "M", "Cream", 699, 20, "8901234567898", "Ethnic", "Traditional"],
-                ["Cotton Kurta", "L", "Cream", 699, 15, "8901234567899", "Ethnic", "Traditional"],
-                ["Polo T-Shirt", "M", "Navy", 649, 18, "8901234567900", "T-Shirts", "SportWear"],
-                ["Polo T-Shirt", "L", "Navy", 649, 12, "8901234567901", "T-Shirts", "SportWear"],
-                ["Women's Kurti", "S", "Pink", 549, 22, "8901234567902", "Ethnic", "ElegantWear"],
-                ["Women's Kurti", "M", "Pink", 549, 18, "8901234567903", "Ethnic", "ElegantWear"],
-                ["Women's Kurti", "L", "Pink", 549, 12, "8901234567904", "Ethnic", "ElegantWear"],
-                ["Cargo Pants", "32", "Khaki", 999, 10, "8901234567905", "Pants", "OutdoorWear"],
-                ["Cargo Pants", "34", "Khaki", 999, 8, "8901234567906", "Pants", "OutdoorWear"],
-                ["Casual Hoodie", "M", "Gray", 1199, 8, "8901234567907", "Hoodies", "ComfortWear"],
-                ["Casual Hoodie", "L", "Gray", 1199, 5, "8901234567908", "Hoodies", "ComfortWear"],
-                ["Women's Leggings", "S", "Black", 349, 30, "8901234567909", "Bottoms", "ActiveWear"],
-                ["Women's Leggings", "M", "Black", 349, 25, "8901234567910", "Bottoms", "ActiveWear"],
-                ["Women's Leggings", "L", "Black", 349, 20, "8901234567911", "Bottoms", "ActiveWear"],
-                ["Designer Blazer", "M", "Navy", 2499, 5, "8901234567912", "Formal", "LuxuryWear"],
-                ["Designer Blazer", "L", "Navy", 2499, 3, "8901234567913", "Formal", "LuxuryWear"]
+                // ["Cotton T-Shirt", "M", "Blue", 499, 25, "8901234567890", "T-Shirts", "ComfortWear"],
+                // ["Cotton T-Shirt", "L", "Blue", 499, 15, "8901234567891", "T-Shirts", "ComfortWear"],
+                // ["Cotton T-Shirt", "XL", "Blue", 549, 10, "8901234567892", "T-Shirts", "ComfortWear"],
+                // ["Denim Jeans", "32", "Dark Blue", 1299, 15, "8901234567893", "Jeans", "DenimCo"],
+                // ["Denim Jeans", "34", "Dark Blue", 1299, 10, "8901234567894", "Jeans", "DenimCo"],
+                // ["Denim Jeans", "36", "Dark Blue", 1299, 5, "8901234567895", "Jeans", "DenimCo"],
+                // ["Formal Shirt", "M", "White", 899, 12, "8901234567896", "Shirts", "FormalFit"],
+                // ["Formal Shirt", "L", "White", 899, 8, "8901234567897", "Shirts", "FormalFit"],
+                // ["Cotton Kurta", "M", "Cream", 699, 20, "8901234567898", "Ethnic", "Traditional"],
+                // ["Cotton Kurta", "L", "Cream", 699, 15, "8901234567899", "Ethnic", "Traditional"],
+                // ["Polo T-Shirt", "M", "Navy", 649, 18, "8901234567900", "T-Shirts", "SportWear"],
+                // ["Polo T-Shirt", "L", "Navy", 649, 12, "8901234567901", "T-Shirts", "SportWear"],
+                // ["Women's Kurti", "S", "Pink", 549, 22, "8901234567902", "Ethnic", "ElegantWear"],
+                // ["Women's Kurti", "M", "Pink", 549, 18, "8901234567903", "Ethnic", "ElegantWear"],
+                // ["Women's Kurti", "L", "Pink", 549, 12, "8901234567904", "Ethnic", "ElegantWear"],
+                // ["Cargo Pants", "32", "Khaki", 999, 10, "8901234567905", "Pants", "OutdoorWear"],
+                // ["Cargo Pants", "34", "Khaki", 999, 8, "8901234567906", "Pants", "OutdoorWear"],
+                // ["Casual Hoodie", "M", "Gray", 1199, 8, "8901234567907", "Hoodies", "ComfortWear"],
+                // ["Casual Hoodie", "L", "Gray", 1199, 5, "8901234567908", "Hoodies", "ComfortWear"],
+                // ["Women's Leggings", "S", "Black", 349, 30, "8901234567909", "Bottoms", "ActiveWear"],
+                // ["Women's Leggings", "M", "Black", 349, 25, "8901234567910", "Bottoms", "ActiveWear"],
+                // ["Women's Leggings", "L", "Black", 349, 20, "8901234567911", "Bottoms", "ActiveWear"],
+                // ["Designer Blazer", "M", "Navy", 2499, 5, "8901234567912", "Formal", "LuxuryWear"],
+                // ["Designer Blazer", "L", "Navy", 2499, 3, "8901234567913", "Formal", "LuxuryWear"]
             ];
 
             const stmt = db.prepare("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
