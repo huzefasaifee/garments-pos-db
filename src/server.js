@@ -12,9 +12,8 @@ app.use(express.json());
 app.use(express.static('public'));
 
 // --- Database setup ---
-const path = require('path');
 const { Server } = require('http');
-const dbPath = path.resolve(__dirname, 'db', 'pos_database.db');
+const dbPath = path.resolve(__dirname, '../db', 'pos_database.db');
 const db = new sqlite3.Database(dbPath, (err) => {
     if (err) {
         console.error('Error opening database:', err.message);
