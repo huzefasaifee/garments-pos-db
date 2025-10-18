@@ -11,6 +11,12 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static('public'));
 
+// Add logging middleware to debug requests
+app.use((req, res, next) => {
+  console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  next();
+});
+
 // --- Database setup ---
 const { Server } = require('http');
 const dbPath = path.resolve(__dirname, '../db', 'pos_database.db');
@@ -84,6 +90,17 @@ function initializeTables() {
             console.error('Error creating sale_items table:', err);
         }
     });
+
+    // barcode_counter
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS barcode_counter (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        counter_name VARCHAR(50) NOT NULL UNIQUE,
+        current_value INTEGER NOT NULL DEFAULT 0,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT OR IGNORE INTO barcode_counter (counter_name, current_value) VALUES ('clothing', 0);
+`);
 }
 
 // Insert initial products if table is empty
@@ -514,6 +531,50 @@ app.get('/api/health', (req, res) => {
     });
 });
 
+// barcode api
+app.post('/api/barcode/generate', async (req, res) => {
+    console.log('Barcode generate endpoint hit');
+    console.log('Request body:', req.body);
+  try {
+    const { counterName } = req.body;
+    const barcode = await generateBarcode(counterName || 'clothing');
+    
+    res.status(200).json({
+      success: true,
+      barcode: barcode,
+      message: 'Barcode generated successfully'
+    });
+  } catch (error) {
+    console.error('Error generating barcode:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to generate barcode',
+      error: error.message
+    });
+  }
+});
+
+// 404 handler - must be after all routes
+app.use((req, res) => {
+  console.log('404 - Route not found:', req.method, req.path);
+  res.status(404).json({
+    success: false,
+    message: 'Endpoint not found',
+    path: req.path,
+    method: req.method
+  });
+});
+
+// Error handling middleware
+app.use((err, req, res, next) => {
+  console.error('Unhandled error:', err);
+  res.status(500).json({
+    success: false,
+    message: 'Internal server error',
+    error: err.message
+  });
+});
+
 // Start server
 app.listen(PORT, () => {
     console.log(`POS Backend Server running on http://localhost:${PORT}`);
@@ -558,3 +619,39 @@ function shutdown(signal) {
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+const generateBarcode = (counter_name) => {
+    return new Promise((resolve, reject) => {
+        db.serialize(() => {
+            db.run("BEGIN TRANSACTION");
+            
+            db.run(
+                "UPDATE barcode_counter SET current_value = current_value + 1 WHERE counter_name = '" + counter_name +"'",
+                function(err) {
+                    if (err) {
+                        db.run("ROLLBACK");
+                        reject(err);
+                        return;
+                    }
+                    
+                    db.get(
+                        "SELECT current_value FROM barcode_counter WHERE counter_name = '" + counter_name+"'",
+                        (err, row) => {
+                            if (err) {
+                                db.run("ROLLBACK");
+                                reject(err);
+                                return;
+                            }
+                            
+                            db.run("COMMIT");
+                            const barcode = row.current_value.toString().padStart(5, '0');
+                            resolve(barcode);
+                        }
+                    );
+                }
+            );
+        });
+    });
+};
+
+// expose an api endpoint that uses above method generateBarcode to generate barcode and return to client
