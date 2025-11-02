@@ -4,7 +4,11 @@ const cors = require('cors');
 const path = require('path');
 
 const app = express();
-const PORT = 3001;
+const PORT = process.env.NODE_ENV === 'production' ? 3001 : 3002;
+
+// Log the environment and port
+console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+console.log(`Using port: ${PORT}`);
 
 // Middleware
 app.use(cors());
@@ -183,6 +187,48 @@ app.get('/api/products/barcode/:barcode', (req, res) => {
             res.status(404).json({ error: 'Product not found' });
         }
     });
+});
+
+// Update product details by barcode (useful when operator scans barcode to edit price/details)
+app.put('/api/products/barcode/:barcode', (req, res) => {
+    const barcode = req.params.barcode;
+    const { name, size, color, price, stock, category, brand } = req.body;
+
+    // Validate price if provided
+    if (price !== undefined && (isNaN(price) || Number(price) < 0)) {
+        res.status(400).json({ error: 'Invalid price' });
+        return;
+    }
+
+    db.run(`UPDATE products SET 
+            name = COALESCE(?, name),
+            size = COALESCE(?, size),
+            color = COALESCE(?, color),
+            price = COALESCE(?, price),
+            stock = COALESCE(?, stock),
+            category = COALESCE(?, category),
+            brand = COALESCE(?, brand),
+            updated_at = CURRENT_TIMESTAMP 
+            WHERE barcode = ?`,
+        [name, size, color, price, stock, category, brand, barcode], function (err) {
+            if (err) {
+                res.status(500).json({ error: err.message });
+                return;
+            }
+            if (this.changes === 0) {
+                res.status(404).json({ error: 'Product not found' });
+                return;
+            }
+
+            // Return the updated product
+            db.get("SELECT * FROM products WHERE barcode = ?", [barcode], (err, row) => {
+                if (err) {
+                    res.status(500).json({ error: err.message });
+                    return;
+                }
+                res.json({ message: 'Product updated successfully', product: row });
+            });
+        });
 });
 
 // Add new product

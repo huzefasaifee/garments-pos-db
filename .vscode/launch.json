@@ -7,7 +7,10 @@
       "name": "Debug Node Backend",
       "skipFiles": ["<node_internals>/**"],
       "program": "${workspaceFolder}/src/server.js",
-      "cwd": "${workspaceFolder}"
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "NODE_ENV": "development"
+      }
     }
   ]
 }
