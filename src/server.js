@@ -2,8 +2,11 @@ const express = require('express');
 const sqlite3 = require('sqlite3').verbose();
 const cors = require('cors');
 const path = require('path');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 
 const app = express();
+const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key'; // In production, use environment variable
 const PORT = process.env.NODE_ENV === 'production' ? 3001 : 3002;
 
 // Log the environment and port
@@ -13,13 +16,35 @@ console.log(`Using port: ${PORT}`);
 // Middleware
 app.use(cors());
 app.use(express.json());
-app.use(express.static('public'));
 
 // Add logging middleware to debug requests
 app.use((req, res, next) => {
   console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
   next();
 });
+
+// Add security headers middleware (place after logging middleware)
+app.use((req, res, next) => {
+  // Prevent framing via legacy header and modern CSP directive
+    res.setHeader('X-Frame-Options', process.env.X_FRAME_OPTIONS || 'DENY'); // 'DENY' or 'SAMEORIGIN'
+
+    // Build default frame-ancestors: use env override if present, otherwise allow 'self'.
+    // During development, also allow localhost:3000 so front-end dev servers can embed/embed in an iframe.
+    let frameAncestors = process.env.FRAME_ANCESTORS;
+    if (!frameAncestors) {
+        if (process.env.NODE_ENV !== 'production') {
+            frameAncestors = "'self' http://localhost:3000";
+        } else {
+            frameAncestors = "'self'";
+        }
+    }
+
+    res.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`);
+  next();
+});
+
+// Serve static files after security middleware so headers are applied to static responses as well
+app.use(express.static('public'));
 
 // --- Database setup ---
 const { Server } = require('http');
@@ -45,6 +70,19 @@ const db = new sqlite3.Database(dbPath, (err) => {
 
 // Initialize database tables
 function initializeTables() {
+    // Users table
+    db.run(`CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'STAFF',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating users table:', err);
+        }
+    });
+
     // Products table
     db.run(`CREATE TABLE IF NOT EXISTS products (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,7 +198,53 @@ function insertInitialProducts() {
     });
 }
 
+// Authentication middleware
+const authenticateToken = (req, res, next) => {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (!token) {
+        return res.status(401).json({ error: 'Authentication token required' });
+    }
+
+    jwt.verify(token, JWT_SECRET, (err, user) => {
+        if (err) {
+            return res.status(403).json({ error: 'Invalid or expired token' });
+        }
+        req.user = user;
+        next();
+    });
+};
+
 // API Routes
+
+// Login endpoint
+app.post('/api/auth/login', async (req, res) => {
+    const { username, password } = req.body;
+
+    if (!username || !password) {
+        return res.status(400).json({ error: 'Username and password are required' });
+    }
+
+    db.get('SELECT * FROM users WHERE username = ?', [username], (err, user) => {
+        if (err) {
+            return res.status(500).json({ error: 'Database error' });
+        }
+
+        if (!user || !bcrypt.compareSync(password, user.password)) {
+            return res.status(401).json({ error: 'Invalid username or password' });
+        }
+
+        // Generate JWT token
+        const token = jwt.sign({
+            username: user.username,
+            role: user.role,
+            exp: Math.floor(Date.now() / 1000) + (24 * 60 * 60), // 24 hours expiry
+        }, JWT_SECRET);
+
+        res.json({ token });
+    });
+});
 
 // Get all products
 app.get('/api/products', (req, res) => {
@@ -190,7 +274,7 @@ app.get('/api/products/barcode/:barcode', (req, res) => {
 });
 
 // Update product details by barcode (useful when operator scans barcode to edit price/details)
-app.put('/api/products/barcode/:barcode', (req, res) => {
+app.put('/api/products/barcode/:barcode', authenticateToken, (req, res) => {
     const barcode = req.params.barcode;
     const { name, size, color, price, stock, category, brand } = req.body;
 
@@ -232,7 +316,7 @@ app.put('/api/products/barcode/:barcode', (req, res) => {
 });
 
 // Add new product
-app.post('/api/products', (req, res) => {
+app.post('/api/products', authenticateToken, (req, res) => {
     const { name, size, color, price, stock, barcode, category, brand } = req.body;
 
     // Validate required fields
@@ -259,7 +343,7 @@ app.post('/api/products', (req, res) => {
 });
 
 // Update existing product stock (restock)
-app.put('/api/products/:id/restock', (req, res) => {
+app.put('/api/products/:id/restock', authenticateToken, (req, res) => {
     const { id } = req.params;
     const { additionalStock } = req.body;
 
@@ -283,7 +367,7 @@ app.put('/api/products/:id/restock', (req, res) => {
 });
 
 // Update product details
-app.put('/api/products/:id', (req, res) => {
+app.put('/api/products/:id', authenticateToken, (req, res) => {
     const { id } = req.params;
     const { name, size, color, price, stock, category, brand } = req.body;
 
@@ -311,7 +395,7 @@ app.put('/api/products/:id', (req, res) => {
 });
 
 // Bulk stock import from CSV-like data
-app.post('/api/products/bulk-import', (req, res) => {
+app.post('/api/products/bulk-import', authenticateToken, (req, res) => {
     const { products } = req.body;
 
     if (!products || !Array.isArray(products)) {
@@ -379,7 +463,7 @@ app.post('/api/products/bulk-import', (req, res) => {
 });
 
 // Delete product
-app.delete('/api/products/:id', (req, res) => {
+app.delete('/api/products/:id', authenticateToken, (req, res) => {
     const { id } = req.params;
 
     db.run("DELETE FROM products WHERE id = ?", [id], function (err) {
@@ -418,7 +502,7 @@ app.get('/api/brands', (req, res) => {
 });
 
 // Create a new sale
-app.post('/api/sales', (req, res) => {
+app.post('/api/sales', authenticateToken, (req, res) => {
     const { items, total, customerName } = req.body;
 
     // Start transaction
@@ -477,7 +561,7 @@ app.post('/api/sales', (req, res) => {
 });
 
 // Get sales history
-app.get('/api/sales', (req, res) => {
+app.get('/api/sales', authenticateToken, (req, res) => {
     const query = `
         SELECT 
             s.id,
@@ -530,7 +614,7 @@ app.get('/api/sales', (req, res) => {
 });
 
 // Get sales analytics
-app.get('/api/analytics', (req, res) => {
+app.get('/api/analytics', authenticateToken, (req, res) => {
     const queries = {
         totalSales: "SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue FROM sales",
         topProducts: `
