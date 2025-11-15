@@ -5,9 +5,27 @@ const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
+// Load local .env in non-production so developers can set secrets locally
+if (process.env.NODE_ENV !== 'production') {
+    try {
+        require('dotenv').config();
+    } catch (e) {
+        // dotenv is optional in environments where it's not installed
+    }
+}
+
+// JWT secret must come from environment in production. In dev, a local .env or default may be used.
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (process.env.NODE_ENV === 'production') {
+    if (!JWT_SECRET || JWT_SECRET.length < 32) {
+        console.error('\nFATAL: Missing or weak JWT_SECRET. In production set a strong JWT_SECRET (>=32 chars) as an environment variable.');
+        process.exit(1);
+    }
+}
+
 const app = express();
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key'; // In production, use environment variable
-const PORT = process.env.NODE_ENV === 'production' ? 3001 : 3002;
+const PORT = process.env.NODE_ENV === 'production' ? (process.env.PORT ? Number(process.env.PORT) : 3001) : (process.env.PORT ? Number(process.env.PORT) : 3002);
 
 // Log the environment and port
 console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);

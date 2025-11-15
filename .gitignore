@@ -20,6 +20,7 @@ yarn-error.log*
 # environment
 .env
 .env.local
+.env.example
 
 # VS Code (ignore everything except shared debug configs)
 .vscode/*
