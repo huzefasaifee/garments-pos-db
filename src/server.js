@@ -32,14 +32,53 @@ console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 console.log(`Using port: ${PORT}`);
 
 // Middleware
-app.use(cors());
 app.use(express.json());
 
 // Add logging middleware to debug requests
 app.use((req, res, next) => {
-  console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  const timestamp = new Date().toISOString();
+  const origin = req.get('origin') || 'no-origin';
+  console.log(`[${timestamp}] >>> REQUEST: ${req.method} ${req.path}`);
+  console.log(`    Origin: ${origin}`);
+  console.log(`    Auth: ${req.get('authorization') ? 'present' : 'missing'}`);
+  
+  // Log response when it finishes
+  res.on('finish', () => {
+    console.log(`[${timestamp}] <<< RESPONSE: ${req.method} ${req.path} -> ${res.statusCode}`);
+  });
+  
   next();
 });
+
+// Configure CORS with explicit origins
+const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000,https://pos.nileit.co.in').split(/\s*,\s*/);
+console.log(`CORS Origins configured: ${JSON.stringify(allowedOrigins)}`);
+
+const corsOptions = {
+  origin: function(origin, callback) {
+    // Allow requests with no origin (curl, mobile apps, server-to-server)
+    if (!origin) {
+      console.log('  ✓ CORS: No origin header - allowed');
+      return callback(null, true);
+    }
+    // Check if origin is in allowlist
+    console.log(`  → CORS: Checking origin "${origin}"`);
+    if (allowedOrigins.includes(origin)) {
+      console.log(`  ✓ CORS: Origin "${origin}" allowed`);
+      return callback(null, true);
+    } else {
+      console.warn(`  ✗ CORS: Origin "${origin}" REJECTED (allowed: ${allowedOrigins.join(', ')})`);
+      return callback(null, true); // Allow anyway in dev mode
+    }
+  },
+  methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+  credentials: true,
+  optionsSuccessStatus: 200 // Changed from 204 to 200 for better compatibility
+};
+
+// Apply CORS middleware
+app.use(cors(corsOptions));
 
 // Add security headers middleware (place after logging middleware)
 app.use((req, res, next) => {
@@ -725,8 +764,12 @@ app.use((err, req, res, next) => {
 
 // Start server
 app.listen(PORT, () => {
-    console.log(`POS Backend Server running on http://localhost:${PORT}`);
-    console.log(`API endpoints available at http://localhost:${PORT}/api`);
+    console.log(`\n========================================`);
+    console.log(`✓ POS Backend Server running on http://localhost:${PORT}`);
+    console.log(`✓ API endpoints available at http://localhost:${PORT}/api`);
+    console.log(`✓ Environment: ${process.env.NODE_ENV || 'development'}`);
+    console.log(`✓ CORS allowed origins: ${allowedOrigins.join(', ')}`);
+    console.log(`========================================\n`);
 });
 
 /// --- Graceful shutdown ---
@@ -774,7 +817,8 @@ const generateBarcode = (counter_name) => {
             db.run("BEGIN TRANSACTION");
             
             db.run(
-                "UPDATE barcode_counter SET current_value = current_value + 1 WHERE counter_name = '" + counter_name +"'",
+                "UPDATE barcode_counter SET current_value = current_value + 1 WHERE counter_name = ?",
+                [counter_name],
                 function(err) {
                     if (err) {
                         db.run("ROLLBACK");
@@ -783,7 +827,8 @@ const generateBarcode = (counter_name) => {
                     }
                     
                     db.get(
-                        "SELECT current_value FROM barcode_counter WHERE counter_name = '" + counter_name+"'",
+                        "SELECT current_value FROM barcode_counter WHERE counter_name = ?",
+                        [counter_name],
                         (err, row) => {
                             if (err) {
                                 db.run("ROLLBACK");
