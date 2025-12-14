@@ -753,13 +753,23 @@ app.use((req, res) => {
 });
 
 // Error handling middleware
+
 app.use((err, req, res, next) => {
-  console.error('Unhandled error:', err);
-  res.status(500).json({
-    success: false,
-    message: 'Internal server error',
-    error: err.message
-  });
+    console.error('Unhandled error:', err);
+    // Set CORS headers on error responses
+    const origin = req.get('origin');
+    if (origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
+    }
+    res.status(500).json({
+        success: false,
+        message: 'Internal server error',
+        error: err.message
+    });
 });
 
 // Start server
