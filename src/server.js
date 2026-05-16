@@ -166,11 +166,18 @@ function initializeTables() {
     db.run(`CREATE TABLE IF NOT EXISTS sales (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         total REAL NOT NULL,
+        cart_discount REAL NOT NULL DEFAULT 0,
         sale_date DATETIME DEFAULT CURRENT_TIMESTAMP,
         customer_name TEXT
     )`, (err) => {
         if (err) {
             console.error('Error creating sales table:', err);
+        } else {
+            db.run('ALTER TABLE sales ADD COLUMN cart_discount REAL NOT NULL DEFAULT 0', (alterErr) => {
+                if (alterErr && !alterErr.message.includes('duplicate column')) {
+                    console.error('Error migrating sales table:', alterErr);
+                }
+            });
         }
     });
 
@@ -560,15 +567,36 @@ app.get('/api/brands', (req, res) => {
 
 // Create a new sale
 app.post('/api/sales', authenticateToken, (req, res) => {
-    const { items, total, customerName } = req.body;
+    const { items, total, customerName, cartDiscount } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'items must be a non-empty array' });
+    }
+
+    const discount = Number(cartDiscount) || 0;
+    if (discount < 0) {
+        return res.status(400).json({ error: 'cartDiscount must be non-negative' });
+    }
+
+    const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    if (discount > subtotal) {
+        return res.status(400).json({ error: 'cartDiscount cannot exceed subtotal' });
+    }
+
+    const expectedTotal = Math.round((subtotal - discount) * 100) / 100;
+    if (total !== undefined && Math.abs(Number(total) - expectedTotal) > 0.01) {
+        return res.status(400).json({ error: 'total does not match items and cartDiscount' });
+    }
+
+    const finalTotal = total !== undefined ? Number(total) : expectedTotal;
 
     // Start transaction
     db.serialize(() => {
         db.run("BEGIN TRANSACTION");
 
         // Insert sale record
-        db.run("INSERT INTO sales (total, customer_name) VALUES (?, ?)",
-            [total, customerName || null], function (err) {
+        db.run("INSERT INTO sales (total, customer_name, cart_discount) VALUES (?, ?, ?)",
+            [finalTotal, customerName || null, discount], function (err) {
                 if (err) {
                     db.run("ROLLBACK");
                     res.status(500).json({ error: err.message });
@@ -623,6 +651,7 @@ app.get('/api/sales', authenticateToken, (req, res) => {
         SELECT 
             s.id,
             s.total,
+            s.cart_discount,
             s.sale_date,
             s.customer_name,
             si.product_id,
@@ -649,6 +678,7 @@ app.get('/api/sales', authenticateToken, (req, res) => {
                 salesMap.set(row.id, {
                     id: row.id,
                     total: row.total,
+                    cartDiscount: row.cart_discount || 0,
                     date: row.sale_date,
                     customerName: row.customer_name,
                     items: []
