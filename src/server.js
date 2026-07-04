@@ -197,6 +197,36 @@ function initializeTables() {
         }
     });
 
+    // Returned items per sale (tracks cumulative returns for validation)
+    db.run(`CREATE TABLE IF NOT EXISTS sale_return_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sale_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        quantity INTEGER NOT NULL,
+        FOREIGN KEY (sale_id) REFERENCES sales (id),
+        FOREIGN KEY (product_id) REFERENCES products (id)
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating sale_return_items table:', err);
+        }
+    });
+
+    // Open store credits (owner reminder — money owed to customer)
+    db.run(`CREATE TABLE IF NOT EXISTS open_credits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sale_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        note TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        used_sale_id INTEGER,
+        FOREIGN KEY (sale_id) REFERENCES sales (id)
+    )`, (err) => {
+        if (err) {
+            console.error('Error creating open_credits table:', err);
+        }
+    });
+
     // barcode_counter
     db.exec(`
     CREATE TABLE IF NOT EXISTS barcode_counter (
@@ -567,7 +597,7 @@ app.get('/api/brands', (req, res) => {
 
 // Create a new sale
 app.post('/api/sales', authenticateToken, (req, res) => {
-    const { items, total, customerName, cartDiscount } = req.body;
+    const { items, total, customerName, cartDiscount, openCreditId } = req.body;
 
     if (!Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ error: 'items must be a non-empty array' });
@@ -583,66 +613,101 @@ app.post('/api/sales', authenticateToken, (req, res) => {
         return res.status(400).json({ error: 'cartDiscount cannot exceed subtotal' });
     }
 
-    const expectedTotal = Math.round((subtotal - discount) * 100) / 100;
-    if (total !== undefined && Math.abs(Number(total) - expectedTotal) > 0.01) {
-        return res.status(400).json({ error: 'total does not match items and cartDiscount' });
-    }
+    const afterDiscount = Math.round((subtotal - discount) * 100) / 100;
 
-    const finalTotal = total !== undefined ? Number(total) : expectedTotal;
+    const finishSale = (creditAmount, creditId) => {
+        const finalTotal = Math.round((afterDiscount - creditAmount) * 100) / 100;
 
-    // Start transaction
-    db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
+        if (total !== undefined && Math.abs(Number(total) - finalTotal) > 0.01) {
+            return res.status(400).json({ error: 'total does not match items, cartDiscount, and credit' });
+        }
 
-        // Insert sale record
-        db.run("INSERT INTO sales (total, customer_name, cart_discount) VALUES (?, ?, ?)",
-            [finalTotal, customerName || null, discount], function (err) {
-                if (err) {
-                    db.run("ROLLBACK");
-                    res.status(500).json({ error: err.message });
-                    return;
-                }
+        db.serialize(() => {
+            db.run("BEGIN TRANSACTION");
 
-                const saleId = this.lastID;
+            db.run("INSERT INTO sales (total, customer_name, cart_discount) VALUES (?, ?, ?)",
+                [finalTotal, customerName || null, discount], function (err) {
+                    if (err) {
+                        db.run("ROLLBACK");
+                        res.status(500).json({ error: err.message });
+                        return;
+                    }
 
-                // Insert sale items and update stock
-                let completed = 0;
-                let hasError = false;
+                    const saleId = this.lastID;
+                    let completed = 0;
+                    let hasError = false;
 
-                items.forEach(item => {
-                    // Insert sale item
-                    db.run("INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?)",
-                        [saleId, item.id, item.quantity, item.price, item.price * item.quantity], (err) => {
-                            if (err && !hasError) {
-                                hasError = true;
-                                db.run("ROLLBACK");
-                                res.status(500).json({ error: err.message });
-                                return;
-                            }
-
-                            // Update product stock
-                            db.run("UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                                [item.quantity, item.id], (err) => {
-                                    if (err && !hasError) {
-                                        hasError = true;
+                    const commitSale = () => {
+                        if (creditId) {
+                            db.run(
+                                "UPDATE open_credits SET status = 'used', used_sale_id = ? WHERE id = ? AND status = 'open'",
+                                [saleId, creditId],
+                                (err) => {
+                                    if (err) {
                                         db.run("ROLLBACK");
                                         res.status(500).json({ error: err.message });
                                         return;
                                     }
+                                    db.run("COMMIT");
+                                    res.json({ message: 'Sale completed successfully', saleId });
+                                }
+                            );
+                        } else {
+                            db.run("COMMIT");
+                            res.json({ message: 'Sale completed successfully', saleId });
+                        }
+                    };
 
-                                    completed++;
-                                    if (completed === items.length && !hasError) {
-                                        db.run("COMMIT");
-                                        res.json({
-                                            message: 'Sale completed successfully',
-                                            saleId: saleId
-                                        });
-                                    }
-                                });
-                        });
+                    items.forEach(item => {
+                        db.run("INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, total_price) VALUES (?, ?, ?, ?, ?)",
+                            [saleId, item.id, item.quantity, item.price, item.price * item.quantity], (err) => {
+                                if (err && !hasError) {
+                                    hasError = true;
+                                    db.run("ROLLBACK");
+                                    res.status(500).json({ error: err.message });
+                                    return;
+                                }
+
+                                db.run("UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    [item.quantity, item.id], (err) => {
+                                        if (err && !hasError) {
+                                            hasError = true;
+                                            db.run("ROLLBACK");
+                                            res.status(500).json({ error: err.message });
+                                            return;
+                                        }
+
+                                        completed++;
+                                        if (completed === items.length && !hasError) {
+                                            commitSale();
+                                        }
+                                    });
+                            });
+                    });
                 });
-            });
-    });
+        });
+    };
+
+    if (openCreditId) {
+        db.get("SELECT id, amount, status FROM open_credits WHERE id = ?", [openCreditId], (err, credit) => {
+            if (err) {
+                res.status(500).json({ error: err.message });
+                return;
+            }
+            if (!credit) {
+                return res.status(404).json({ error: 'Open credit not found' });
+            }
+            if (credit.status !== 'open') {
+                return res.status(400).json({ error: 'Credit has already been used' });
+            }
+            if (credit.amount > afterDiscount) {
+                return res.status(400).json({ error: 'Credit amount exceeds bill total after discount' });
+            }
+            finishSale(credit.amount, credit.id);
+        });
+    } else {
+        finishSale(0, null);
+    }
 });
 
 // Get sales history
@@ -658,7 +723,12 @@ app.get('/api/sales', authenticateToken, (req, res) => {
             si.quantity,
             si.unit_price,
             si.total_price,
-            p.name as product_name
+            p.name as product_name,
+            COALESCE((
+                SELECT SUM(sri.quantity)
+                FROM sale_return_items sri
+                WHERE sri.sale_id = s.id AND sri.product_id = si.product_id
+            ), 0) as returned_quantity
         FROM sales s
         LEFT JOIN sale_items si ON s.id = si.sale_id
         LEFT JOIN products p ON si.product_id = p.id
@@ -691,13 +761,213 @@ app.get('/api/sales', authenticateToken, (req, res) => {
                     name: row.product_name,
                     quantity: row.quantity,
                     price: row.unit_price,
-                    totalPrice: row.total_price
+                    totalPrice: row.total_price,
+                    returnedQuantity: row.returned_quantity || 0
                 });
             }
         });
 
         res.json(Array.from(salesMap.values()));
     });
+});
+
+// List open store credits (owner reminder)
+app.get('/api/open-credits', authenticateToken, (req, res) => {
+    const status = req.query.status || 'open';
+    const query = `
+        SELECT
+            oc.id,
+            oc.sale_id,
+            oc.amount,
+            oc.status,
+            oc.note,
+            oc.created_at,
+            oc.used_sale_id,
+            s.customer_name,
+            s.sale_date
+        FROM open_credits oc
+        JOIN sales s ON s.id = oc.sale_id
+        WHERE oc.status = ?
+        ORDER BY oc.created_at DESC
+    `;
+
+    db.all(query, [status], (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+
+        res.json(rows.map(row => ({
+            id: row.id,
+            saleId: row.sale_id,
+            amount: row.amount,
+            status: row.status,
+            note: row.note,
+            createdAt: row.created_at,
+            usedSaleId: row.used_sale_id,
+            customerName: row.customer_name,
+            saleDate: row.sale_date
+        })));
+    });
+});
+
+// Record a sale return and create open store credit
+app.post('/api/sales/:saleId/returns', authenticateToken, (req, res) => {
+    const saleId = Number(req.params.saleId);
+    const { items, note } = req.body;
+
+    if (!Number.isInteger(saleId) || saleId <= 0) {
+        return res.status(400).json({ error: 'Invalid sale id' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'items must be a non-empty array' });
+    }
+
+    db.all(
+        `SELECT product_id, quantity, unit_price FROM sale_items WHERE sale_id = ?`,
+        [saleId],
+        (err, saleItems) => {
+            if (err) {
+                res.status(500).json({ error: err.message });
+                return;
+            }
+            if (saleItems.length === 0) {
+                return res.status(404).json({ error: 'Sale not found' });
+            }
+
+            db.all(
+                `SELECT product_id, COALESCE(SUM(quantity), 0) as returned
+                 FROM sale_return_items WHERE sale_id = ? GROUP BY product_id`,
+                [saleId],
+                (err, returnedRows) => {
+                    if (err) {
+                        res.status(500).json({ error: err.message });
+                        return;
+                    }
+
+                    const returnedMap = new Map(returnedRows.map(r => [r.product_id, r.returned]));
+                    const saleItemMap = new Map(saleItems.map(s => [s.product_id, s]));
+
+                    let creditAmount = 0;
+                    const returnLines = [];
+
+                    for (const item of items) {
+                        const productId = Number(item.productId);
+                        const quantity = Number(item.quantity);
+
+                        if (!Number.isInteger(productId) || !Number.isInteger(quantity) || quantity <= 0) {
+                            return res.status(400).json({ error: 'Each item needs a valid productId and positive quantity' });
+                        }
+
+                        const saleItem = saleItemMap.get(productId);
+                        if (!saleItem) {
+                            return res.status(400).json({ error: `Product ${productId} was not part of this sale` });
+                        }
+
+                        const alreadyReturned = returnedMap.get(productId) || 0;
+                        const maxReturnable = saleItem.quantity - alreadyReturned;
+                        if (quantity > maxReturnable) {
+                            return res.status(400).json({
+                                error: `Cannot return ${quantity} of product ${productId}; only ${maxReturnable} remaining`
+                            });
+                        }
+
+                        creditAmount += saleItem.unit_price * quantity;
+                        returnLines.push({ productId, quantity, unitPrice: saleItem.unit_price });
+                    }
+
+                    creditAmount = Math.round(creditAmount * 100) / 100;
+                    if (creditAmount <= 0) {
+                        return res.status(400).json({ error: 'Credit amount must be positive' });
+                    }
+
+                    db.serialize(() => {
+                        db.run('BEGIN TRANSACTION');
+
+                        let completed = 0;
+                        let hasError = false;
+
+                        const finishReturn = (creditId) => {
+                            db.run('COMMIT');
+                            res.json({
+                                message: 'Return recorded',
+                                creditId,
+                                creditAmount,
+                                saleId
+                            });
+                        };
+
+                        returnLines.forEach(line => {
+                            db.run(
+                                'INSERT INTO sale_return_items (sale_id, product_id, quantity) VALUES (?, ?, ?)',
+                                [saleId, line.productId, line.quantity],
+                                (err) => {
+                                    if (err && !hasError) {
+                                        hasError = true;
+                                        db.run('ROLLBACK');
+                                        res.status(500).json({ error: err.message });
+                                        return;
+                                    }
+
+                                    db.run(
+                                        'UPDATE products SET stock = stock + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                                        [line.quantity, line.productId],
+                                        (err) => {
+                                            if (err && !hasError) {
+                                                hasError = true;
+                                                db.run('ROLLBACK');
+                                                res.status(500).json({ error: err.message });
+                                                return;
+                                            }
+
+                                            completed++;
+                                            if (completed === returnLines.length && !hasError) {
+                                                db.run(
+                                                    'INSERT INTO open_credits (sale_id, amount, note) VALUES (?, ?, ?)',
+                                                    [saleId, creditAmount, note || null],
+                                                    function (err) {
+                                                        if (err) {
+                                                            db.run('ROLLBACK');
+                                                            res.status(500).json({ error: err.message });
+                                                            return;
+                                                        }
+                                                        finishReturn(this.lastID);
+                                                    }
+                                                );
+                                            }
+                                        }
+                                    );
+                                }
+                            );
+                        });
+                    });
+                }
+            );
+        }
+    );
+});
+
+// Mark open credit as used without a new sale (manual settlement)
+app.patch('/api/open-credits/:id/mark-used', authenticateToken, (req, res) => {
+    const creditId = Number(req.params.id);
+    if (!Number.isInteger(creditId) || creditId <= 0) {
+        return res.status(400).json({ error: 'Invalid credit id' });
+    }
+
+    db.run(
+        "UPDATE open_credits SET status = 'used' WHERE id = ? AND status = 'open'",
+        [creditId],
+        function (err) {
+            if (err) {
+                res.status(500).json({ error: err.message });
+                return;
+            }
+            if (this.changes === 0) {
+                return res.status(404).json({ error: 'Open credit not found or already used' });
+            }
+            res.json({ message: 'Credit marked as used' });
+        }
+    );
 });
 
 // Get sales analytics
