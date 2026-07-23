@@ -1073,7 +1073,8 @@ app.use((err, req, res, next) => {
 });
 
 // Start server
-app.listen(PORT, () => {
+// Express is only reachable from local machine, with all external access going through Nginx
+app.listen(PORT, '127.0.0.1', () => {
     console.log(`\n========================================`);
     console.log(`✓ POS Backend Server running on http://localhost:${PORT}`);
     console.log(`✓ API endpoints available at http://localhost:${PORT}/api`);
