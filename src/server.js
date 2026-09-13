@@ -4,6 +4,8 @@ const cors = require('cors');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const { saveImage, deleteImage, getImageUrl } = require('./services/localProductImages');
 
 // Load local .env in non-production so developers can set secrets locally
 if (process.env.NODE_ENV !== 'production') {
@@ -101,7 +103,16 @@ app.use((req, res, next) => {
 });
 
 // Serve static files after security middleware so headers are applied to static responses as well
-app.use(express.static('public'));
+app.use(express.static(path.resolve(__dirname, '../public')));
+
+const productImageUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (req, file, callback) => {
+        const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+        callback(null, allowedTypes.includes(file.mimetype));
+    },
+});
 
 // --- Database setup ---
 const { Server } = require('http');
@@ -159,6 +170,12 @@ function initializeTables() {
         } else {
             // Insert initial data if table is empty
             insertInitialProducts();
+
+            db.run('ALTER TABLE products ADD COLUMN image_id TEXT', (alterErr) => {
+                if (alterErr && !alterErr.message.includes('duplicate column')) {
+                    console.error('Error migrating products table:', alterErr);
+                }
+            });
         }
     });
 
@@ -310,6 +327,14 @@ const authenticateToken = (req, res, next) => {
     });
 };
 
+function serializeProduct(product) {
+    if (!product) return product;
+    return {
+        ...product,
+        imageUrl: getImageUrl(product.image_id),
+    };
+}
+
 // API Routes
 
 // Login endpoint
@@ -347,7 +372,7 @@ app.get('/api/products', (req, res) => {
             res.status(500).json({ error: err.message });
             return;
         }
-        res.json(rows);
+        res.json(rows.map(serializeProduct));
     });
 });
 
@@ -360,7 +385,7 @@ app.get('/api/products/barcode/:barcode', (req, res) => {
             return;
         }
         if (row) {
-            res.json(row);
+            res.json(serializeProduct(row));
         } else {
             res.status(404).json({ error: 'Product not found' });
         }
@@ -434,6 +459,57 @@ app.post('/api/products', authenticateToken, (req, res) => {
                 id: this.lastID
             });
         });
+});
+
+// Upload a product photo to the VM and attach its generated filename to the product
+app.post('/api/products/:id/image', authenticateToken, productImageUpload.single('file'), (req, res) => {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'Invalid product id' });
+    }
+    if (!req.file) {
+        return res.status(400).json({ error: 'A JPG, PNG, or WebP image is required' });
+    }
+
+    db.get('SELECT image_id FROM products WHERE id = ?', [productId], (err, product) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!product) return res.status(404).json({ error: 'Product not found' });
+
+        try {
+            const filename = saveImage(req.file, productId);
+            db.run('UPDATE products SET image_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [filename, productId], (updateErr) => {
+                if (updateErr) {
+                    deleteImage(filename);
+                    return res.status(500).json({ error: updateErr.message });
+                }
+                if (product.image_id) deleteImage(product.image_id);
+                res.json({ imageUrl: getImageUrl(filename), imageName: filename });
+            });
+        } catch (deleteErr) {
+            console.error('Product image save failed:', deleteErr);
+            res.status(500).json({ error: 'Unable to save product image' });
+        }
+    });
+});
+
+// Remove the current VM-stored product photo
+app.delete('/api/products/:id/image', authenticateToken, (req, res) => {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'Invalid product id' });
+    }
+
+    db.get('SELECT image_id FROM products WHERE id = ?', [productId], (err, product) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!product) return res.status(404).json({ error: 'Product not found' });
+        if (!product.image_id) return res.json({ message: 'Product has no image' });
+
+        deleteImage(product.image_id);
+        db.run('UPDATE products SET image_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [productId], (updateErr) => {
+            if (updateErr) return res.status(500).json({ error: updateErr.message });
+            res.json({ message: 'Product image removed' });
+        });
+    });
 });
 
 // Update existing product stock (restock)
