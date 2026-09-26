@@ -107,7 +107,7 @@ app.use(express.static(path.resolve(__dirname, '../public')));
 
 const productImageUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 },
+    limits: { fileSize: 10 * 1024 * 1024 },
     fileFilter: (req, file, callback) => {
         const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
         callback(null, allowedTypes.includes(file.mimetype));
@@ -1141,6 +1141,23 @@ app.use((err, req, res, next) => {
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
         res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
     }
+    // 1. CATCH MULTER-SPECIFIC ERRORS FIRST
+    if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(413).json({
+                success: false,
+                message: 'Image upload failed: File size exceeds the 10MB limit.',
+                error: err.code
+            });
+        }
+        return res.status(400).json({
+            success: false,
+            message: 'File upload error occurred.',
+            error: err.message
+        });
+    }
+
+    // 2. FALLBACK TO GENERIC 500 INTERNAL ERROR (Your original logic)
     res.status(500).json({
         success: false,
         message: 'Internal server error',
