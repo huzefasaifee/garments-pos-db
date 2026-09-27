@@ -336,6 +336,13 @@ function serializeProduct(product) {
     };
 }
 
+function deleteImageIfUnused(filename) {
+    if (!filename) return;
+    db.get('SELECT COUNT(*) AS count FROM products WHERE image_id = ?', [filename], (err, row) => {
+        if (!err && row?.count === 0) deleteImage(filename);
+    });
+}
+
 // API Routes
 
 // Login endpoint
@@ -445,8 +452,13 @@ app.post('/api/products', authenticateToken, (req, res) => {
         return;
     }
 
-    db.run("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], function (err) {
+    db.run(`INSERT INTO products (name, size, color, price, stock, barcode, category, brand, image_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, (
+            SELECT image_id FROM products
+            WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL
+            ORDER BY id LIMIT 1
+        ))`,
+        [name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic', name, color || 'Mixed'], function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE constraint failed')) {
                     res.status(400).json({ error: 'Barcode already exists' });
@@ -472,19 +484,30 @@ app.post('/api/products/:id/image', authenticateToken, productImageUpload.single
         return res.status(400).json({ error: 'A JPG, PNG, or WebP image is required' });
     }
 
-    db.get('SELECT image_id FROM products WHERE id = ?', [productId], (err, product) => {
+    db.get('SELECT name, color FROM products WHERE id = ?', [productId], (err, product) => {
         if (err) return res.status(500).json({ error: err.message });
         if (!product) return res.status(404).json({ error: 'Product not found' });
 
         try {
             const filename = saveImage(req.file, productId);
-            db.run('UPDATE products SET image_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [filename, productId], (updateErr) => {
-                if (updateErr) {
-                    deleteImage(filename);
-                    return res.status(500).json({ error: updateErr.message });
-                }
-                if (product.image_id) deleteImage(product.image_id);
-                res.json({ imageUrl: getImageUrl(filename), imageName: filename });
+            db.all(`SELECT DISTINCT image_id FROM products
+                WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL`,
+                [product.name, product.color], (selectErr, existingImages) => {
+                    if (selectErr) {
+                        deleteImage(filename);
+                        return res.status(500).json({ error: selectErr.message });
+                    }
+
+                    db.run(`UPDATE products SET image_id = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE`,
+                    [filename, product.name, product.color], (updateErr) => {
+                        if (updateErr) {
+                            deleteImage(filename);
+                            return res.status(500).json({ error: updateErr.message });
+                        }
+                        existingImages.forEach(({ image_id }) => deleteImageIfUnused(image_id));
+                        res.json({ imageUrl: getImageUrl(filename), imageName: filename });
+                    });
             });
         } catch (deleteErr) {
             console.error('Product image save failed:', deleteErr);
@@ -505,9 +528,9 @@ app.delete('/api/products/:id/image', authenticateToken, (req, res) => {
         if (!product) return res.status(404).json({ error: 'Product not found' });
         if (!product.image_id) return res.json({ message: 'Product has no image' });
 
-        deleteImage(product.image_id);
         db.run('UPDATE products SET image_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [productId], (updateErr) => {
             if (updateErr) return res.status(500).json({ error: updateErr.message });
+            deleteImageIfUnused(product.image_id);
             res.json({ message: 'Product image removed' });
         });
     });
@@ -581,7 +604,12 @@ app.post('/api/products/bulk-import', authenticateToken, (req, res) => {
         let errors = [];
         let hasError = false;
 
-        const stmt = db.prepare("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        const stmt = db.prepare(`INSERT INTO products (name, size, color, price, stock, barcode, category, brand, image_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, (
+                SELECT image_id FROM products
+                WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL
+                ORDER BY id LIMIT 1
+            ))`);
 
         products.forEach((product, index) => {
             const { name, size, color, price, stock, barcode, category, brand } = product;
@@ -597,7 +625,7 @@ app.post('/api/products/bulk-import', authenticateToken, (req, res) => {
                 return;
             }
 
-            stmt.run([name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], (err) => {
+            stmt.run([name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic', name, color || 'Mixed'], (err) => {
                 if (err) {
                     if (!hasError) {
                         hasError = true;
