@@ -103,6 +103,7 @@ app.use((req, res, next) => {
 });
 
 // Serve static files after security middleware so headers are applied to static responses as well
+app.use('/api/uploads/products', express.static(path.resolve(__dirname, '../public/uploads/products')));
 app.use(express.static(path.resolve(__dirname, '../public')));
 
 const productImageUpload = multer({

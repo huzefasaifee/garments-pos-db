@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const uploadsDirectory = path.resolve(__dirname, '../../public/uploads/products');
-const publicPrefix = '/uploads/products';
+const publicPrefix = '/api/uploads/products';
 
 function ensureUploadsDirectory() {
     fs.mkdirSync(uploadsDirectory, { recursive: true });
@@ -26,7 +26,8 @@ function deleteImage(filename) {
 
 function getImageUrl(filename) {
     if (!filename) return null;
-    const baseUrl = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
+    const defaultBaseUrl = process.env.NODE_ENV === 'production' ? 'https://posapi.nileit.co.in' : '';
+    const baseUrl = (process.env.PUBLIC_BASE_URL || defaultBaseUrl).replace(/\/$/, '');
     return `${baseUrl}${publicPrefix}/${encodeURIComponent(path.basename(filename))}`;
 }
 
