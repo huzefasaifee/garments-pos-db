@@ -919,7 +919,7 @@ app.get('/api/open-credits', authenticateToken, (req, res) => {
 // Record a sale return and create open store credit
 app.post('/api/sales/:saleId/returns', authenticateToken, (req, res) => {
     const saleId = Number(req.params.saleId);
-    const { items, note } = req.body;
+    const { items, note, creditAmount: requestedCreditAmount } = req.body;
 
     if (!Number.isInteger(saleId) || saleId <= 0) {
         return res.status(400).json({ error: 'Invalid sale id' });
@@ -982,6 +982,13 @@ app.post('/api/sales/:saleId/returns', authenticateToken, (req, res) => {
                     }
 
                     creditAmount = Math.round(creditAmount * 100) / 100;
+                    if (requestedCreditAmount !== undefined) {
+                        const amount = Number(requestedCreditAmount);
+                        if (!Number.isFinite(amount) || amount <= 0) {
+                            return res.status(400).json({ error: 'Credit amount must be a positive number' });
+                        }
+                        creditAmount = Math.round(amount * 100) / 100;
+                    }
                     if (creditAmount <= 0) {
                         return res.status(400).json({ error: 'Credit amount must be positive' });
                     }
