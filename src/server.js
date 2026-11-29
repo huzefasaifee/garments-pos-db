@@ -1086,6 +1086,16 @@ app.patch('/api/open-credits/:id/mark-used', authenticateToken, (req, res) => {
 app.get('/api/analytics', authenticateToken, (req, res) => {
     const queries = {
         totalSales: "SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as revenue FROM sales",
+        monthlySales: `
+            SELECT
+                strftime('%Y-%m', sale_date) as month,
+                COUNT(*) as count,
+                COALESCE(SUM(total), 0) as revenue
+            FROM sales
+            GROUP BY strftime('%Y-%m', sale_date)
+            ORDER BY month DESC
+            LIMIT 12
+        `,
         topProducts: `
             SELECT 
                 p.name,
