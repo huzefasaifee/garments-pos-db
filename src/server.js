@@ -4,6 +4,8 @@ const cors = require('cors');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const { saveImage, deleteImage, getImageUrl } = require('./services/localProductImages');
 
 // Load local .env in non-production so developers can set secrets locally
 if (process.env.NODE_ENV !== 'production') {
@@ -101,7 +103,17 @@ app.use((req, res, next) => {
 });
 
 // Serve static files after security middleware so headers are applied to static responses as well
-app.use(express.static('public'));
+app.use('/api/uploads/products', express.static(path.resolve(__dirname, '../public/uploads/products')));
+app.use(express.static(path.resolve(__dirname, '../public')));
+
+const productImageUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (req, file, callback) => {
+        const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+        callback(null, allowedTypes.includes(file.mimetype));
+    },
+});
 
 // --- Database setup ---
 const { Server } = require('http');
@@ -159,6 +171,12 @@ function initializeTables() {
         } else {
             // Insert initial data if table is empty
             insertInitialProducts();
+
+            db.run('ALTER TABLE products ADD COLUMN image_id TEXT', (alterErr) => {
+                if (alterErr && !alterErr.message.includes('duplicate column')) {
+                    console.error('Error migrating products table:', alterErr);
+                }
+            });
         }
     });
 
@@ -310,6 +328,21 @@ const authenticateToken = (req, res, next) => {
     });
 };
 
+function serializeProduct(product) {
+    if (!product) return product;
+    return {
+        ...product,
+        imageUrl: getImageUrl(product.image_id),
+    };
+}
+
+function deleteImageIfUnused(filename) {
+    if (!filename) return;
+    db.get('SELECT COUNT(*) AS count FROM products WHERE image_id = ?', [filename], (err, row) => {
+        if (!err && row?.count === 0) deleteImage(filename);
+    });
+}
+
 // API Routes
 
 // Login endpoint
@@ -347,7 +380,7 @@ app.get('/api/products', (req, res) => {
             res.status(500).json({ error: err.message });
             return;
         }
-        res.json(rows);
+        res.json(rows.map(serializeProduct));
     });
 });
 
@@ -360,7 +393,7 @@ app.get('/api/products/barcode/:barcode', (req, res) => {
             return;
         }
         if (row) {
-            res.json(row);
+            res.json(serializeProduct(row));
         } else {
             res.status(404).json({ error: 'Product not found' });
         }
@@ -419,8 +452,13 @@ app.post('/api/products', authenticateToken, (req, res) => {
         return;
     }
 
-    db.run("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], function (err) {
+    db.run(`INSERT INTO products (name, size, color, price, stock, barcode, category, brand, image_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, (
+            SELECT image_id FROM products
+            WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL
+            ORDER BY id LIMIT 1
+        ))`,
+        [name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic', name, color || 'Mixed'], function (err) {
             if (err) {
                 if (err.message.includes('UNIQUE constraint failed')) {
                     res.status(400).json({ error: 'Barcode already exists' });
@@ -434,6 +472,68 @@ app.post('/api/products', authenticateToken, (req, res) => {
                 id: this.lastID
             });
         });
+});
+
+// Upload a product photo to the VM and attach its generated filename to the product
+app.post('/api/products/:id/image', authenticateToken, productImageUpload.single('file'), (req, res) => {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'Invalid product id' });
+    }
+    if (!req.file) {
+        return res.status(400).json({ error: 'A JPG, PNG, or WebP image is required' });
+    }
+
+    db.get('SELECT name, color FROM products WHERE id = ?', [productId], (err, product) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!product) return res.status(404).json({ error: 'Product not found' });
+
+        try {
+            const filename = saveImage(req.file, productId);
+            db.all(`SELECT DISTINCT image_id FROM products
+                WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL`,
+                [product.name, product.color], (selectErr, existingImages) => {
+                    if (selectErr) {
+                        deleteImage(filename);
+                        return res.status(500).json({ error: selectErr.message });
+                    }
+
+                    db.run(`UPDATE products SET image_id = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE`,
+                    [filename, product.name, product.color], (updateErr) => {
+                        if (updateErr) {
+                            deleteImage(filename);
+                            return res.status(500).json({ error: updateErr.message });
+                        }
+                        existingImages.forEach(({ image_id }) => deleteImageIfUnused(image_id));
+                        res.json({ imageUrl: getImageUrl(filename), imageName: filename });
+                    });
+            });
+        } catch (deleteErr) {
+            console.error('Product image save failed:', deleteErr);
+            res.status(500).json({ error: 'Unable to save product image' });
+        }
+    });
+});
+
+// Remove the current VM-stored product photo
+app.delete('/api/products/:id/image', authenticateToken, (req, res) => {
+    const productId = Number(req.params.id);
+    if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({ error: 'Invalid product id' });
+    }
+
+    db.get('SELECT image_id FROM products WHERE id = ?', [productId], (err, product) => {
+        if (err) return res.status(500).json({ error: err.message });
+        if (!product) return res.status(404).json({ error: 'Product not found' });
+        if (!product.image_id) return res.json({ message: 'Product has no image' });
+
+        db.run('UPDATE products SET image_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [productId], (updateErr) => {
+            if (updateErr) return res.status(500).json({ error: updateErr.message });
+            deleteImageIfUnused(product.image_id);
+            res.json({ message: 'Product image removed' });
+        });
+    });
 });
 
 // Update existing product stock (restock)
@@ -504,7 +604,12 @@ app.post('/api/products/bulk-import', authenticateToken, (req, res) => {
         let errors = [];
         let hasError = false;
 
-        const stmt = db.prepare("INSERT INTO products (name, size, color, price, stock, barcode, category, brand) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        const stmt = db.prepare(`INSERT INTO products (name, size, color, price, stock, barcode, category, brand, image_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, (
+                SELECT image_id FROM products
+                WHERE name = ? COLLATE NOCASE AND color = ? COLLATE NOCASE AND image_id IS NOT NULL
+                ORDER BY id LIMIT 1
+            ))`);
 
         products.forEach((product, index) => {
             const { name, size, color, price, stock, barcode, category, brand } = product;
@@ -520,7 +625,7 @@ app.post('/api/products/bulk-import', authenticateToken, (req, res) => {
                 return;
             }
 
-            stmt.run([name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic'], (err) => {
+            stmt.run([name, size, color || 'Mixed', price, stock, barcode, category, brand || 'Generic', name, color || 'Mixed'], (err) => {
                 if (err) {
                     if (!hasError) {
                         hasError = true;
@@ -814,7 +919,7 @@ app.get('/api/open-credits', authenticateToken, (req, res) => {
 // Record a sale return and create open store credit
 app.post('/api/sales/:saleId/returns', authenticateToken, (req, res) => {
     const saleId = Number(req.params.saleId);
-    const { items, note } = req.body;
+    const { items, note, creditAmount: requestedCreditAmount } = req.body;
 
     if (!Number.isInteger(saleId) || saleId <= 0) {
         return res.status(400).json({ error: 'Invalid sale id' });
@@ -877,6 +982,13 @@ app.post('/api/sales/:saleId/returns', authenticateToken, (req, res) => {
                     }
 
                     creditAmount = Math.round(creditAmount * 100) / 100;
+                    if (requestedCreditAmount !== undefined) {
+                        const amount = Number(requestedCreditAmount);
+                        if (!Number.isFinite(amount) || amount <= 0) {
+                            return res.status(400).json({ error: 'Credit amount must be a positive number' });
+                        }
+                        creditAmount = Math.round(amount * 100) / 100;
+                    }
                     if (creditAmount <= 0) {
                         return res.status(400).json({ error: 'Credit amount must be positive' });
                     }
@@ -1065,6 +1177,23 @@ app.use((err, req, res, next) => {
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
         res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
     }
+    // 1. CATCH MULTER-SPECIFIC ERRORS FIRST
+    if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+            return res.status(413).json({
+                success: false,
+                message: 'Image upload failed: File size exceeds the 10MB limit.',
+                error: err.code
+            });
+        }
+        return res.status(400).json({
+            success: false,
+            message: 'File upload error occurred.',
+            error: err.message
+        });
+    }
+
+    // 2. FALLBACK TO GENERIC 500 INTERNAL ERROR (Your original logic)
     res.status(500).json({
         success: false,
         message: 'Internal server error',
